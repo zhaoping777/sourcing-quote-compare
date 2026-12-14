@@ -124,6 +124,21 @@ function compare() {
     $('results').append(item);
   }
 }
+
+function invalidateResults() {
+  if ($('results').children.length) {
+    $('results').replaceChildren();
+    $('status').textContent='输入已修改，请重新比较。';
+  }
+}
+$('quantity').addEventListener('input',invalidateResults);
+$('checkBasis').addEventListener('change',invalidateResults);
+for (const row of rows) for (const input of Object.values(row)) input.addEventListener('input',invalidateResults);
+$('currency').addEventListener('change',()=>{
+  $('checkBasis').checked=false;
+  $('results').replaceChildren();
+  $('status').textContent='币种已切换。工具不会换汇；请核对或更新每家报价币种，重新确认后再比较。';
+});
 $('compare').onclick=compare;
 $('demo').onclick=()=>{
   reset(false);$('quantity').value='1000';$('checkBasis').checked=true;
