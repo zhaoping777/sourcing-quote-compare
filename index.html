@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>寻源报价对比 | Sourcing Quote Compare</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:16px/1.55 system-ui,sans-serif;background:#f7f8fa;color:#172033}
+main{max-width:66rem;margin:auto;padding:2rem 1rem 3rem}h1,h2,h3{line-height:1.22;margin-top:0}h1{font-size:clamp(1.8rem,5vw,2.8rem);margin-bottom:.45rem}
+.lead{color:#445063;margin:.4rem 0 1.25rem}.panel,fieldset{background:#fff;border:1px solid #dce2ec;border-radius:.65rem;padding:1rem}
+fieldset{margin:0;min-width:0}legend{font-weight:700;padding:0 .3rem}label{display:block;margin:.55rem 0}
+input,select,button{font:inherit}input,select{display:block;width:100%;border:1px solid #8794a8;border-radius:.35rem;padding:.4rem .55rem;color:#172033;background:white}input[type=checkbox]{width:auto;display:inline}
+.quotes,.order{display:grid;gap:.8rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));margin:1rem 0}
+.actions{display:flex;gap:.6rem;flex-wrap:wrap;margin:1rem 0}button{border:1px solid #194b90;border-radius:.4rem;padding:.48rem .85rem;cursor:pointer;background:#fff;color:#173f74}button.primary{background:#174f97;color:#fff}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #457bd1;outline-offset:2px}
+.kicker{font:600 .8rem system-ui;letter-spacing:.07em;color:#2e5b90}.status{min-height:1.6em}.results{padding-left:1.4rem}.results li{margin:.5rem 0}.fine{font-size:.9rem;color:#46536a}
+</style>
+</head>
+<body><main>
+<p class="kicker">OFFLINE PROCUREMENT TOOL · V0.1</p>
+<h1>寻源报价对比</h1>
+<p class="lead">用同一采购量对比最多三家供应商。只比较已知费用，不把缺失费用当作零。</p>
+<div class="panel">
+<div class="order">
+<label>计划采购量（件）<input id="quantity" inputmode="numeric" placeholder="例如 1000"></label>
+<label>统一币种<select id="currency"><option>CNY</option><option>USD</option><option>EUR</option></select></label>
+</div>
+<label><input id="checkBasis" type="checkbox"> 我已确认各家是同规格、同币种、同交货口径报价。</label>
+<p class="fine">一次性费用可填版费、模具费等已知合计。明确无此费用才填 0。税费、运费、交期和验货由你另行核对；工具不会自动估算。</p>
+</div>
+<div class="quotes" id="quotes"></div>
+<div class="actions">
+<button type="button" class="primary" id="compare">比较报价</button>
+<button type="button" id="demo">载入虚构样例</button>
+<button type="button" id="reset">清空</button>
+<button type="button" id="test">自检</button>
+</div>
+<section class="panel" aria-labelledby="results-heading">
+<h2 id="results-heading">比较结果</h2>
+<p id="status" class="status" role="status" aria-live="polite">先输入报价，或载入虚构样例。</p>
+<ol id="results" class="results"></ol>
+<p class="fine">结果是按已知费用估算，不是到岸成本或采购建议。此页面不联网、不保存输入。</p>
+</section>
+<noscript>请启用浏览器 JavaScript 后重新打开本文件。</noscript>
+<script>
+'use strict';
+function positiveInt(s) {
+  const t = String(s ?? '').trim();
+  return /^[1-9][0-9]{0,8}$/.test(t) ? BigInt(t) : null;
+}
+
+function cents(s) {
+  const t = String(s ?? '').trim();
+  if (!/^[0-9]{1,9}(\.[0-9]{1,2})?$/.test(t)) return null;
+  const [a,b=''] = t.split('.');
+  return BigInt(a)*100n+BigInt(b.padEnd(2,'0'));
+}
+
+function calculate(q, price, minimum, fee) {
+  const qty = positiveInt(q), moq = positiveInt(minimum),
+    unit = cents(price), fixed = cents(fee);
+  if ([qty, moq, unit, fixed].includes(null) || unit === 0n) return {status:'incomplete'};
+  if (qty < moq) return {status:'below'};
+  const total = qty*unit+fixed;
+  return {status:'valid',total,effective:(total+qty/2n)/qty};
+}
+
+function selfTest() {
+  const cases=[
+    [calculate('1000','2.00','500','100'),'valid',210000n,210n],
+    [calculate('500','2.30','500','0'),'valid',115000n,230n],
+    [calculate('499','2','500','0'),'below'],
+    [calculate('500','2','500',''),'incomplete'],
+    [calculate('500','2','0','0'),'incomplete'],
+    [calculate('500','2','500','-1'),'incomplete'],
+    [calculate('500.5','2','500','0'),'incomplete'],
+    [calculate('2','0.99','1','0.01'),'valid',199n,100n],
+    [calculate('3','1.001','1','0'),'incomplete'],
+    [calculate('999999999','999999999.99','1','0'),'valid',99999999899000000001n,99999999999n]
+  ];
+  for (const [r,status,total,effective] of cases) {
+    if(r.status!==status || r.total!==total || r.effective!==effective) throw new Error('Calculation self-test failed');
+  }
+  return cases.length;
+}
+
+const $=id=>document.getElementById(id);
+const fields=[['name','供应商名称','text'],['price','每件单价','decimal'],['moq','起订量（件）','numeric'],['fee','一次性费用','decimal']];
+const rows=Array.from({length:3},(_,i)=>{
+  const group=document.createElement('fieldset'), legend=document.createElement('legend');
+  legend.textContent='报价 '+(i+1); group.append(legend);
+  const row={};
+  for(const [id,labelText,mode] of fields){
+    const label=document.createElement('label'), input=document.createElement('input');
+    label.textContent=labelText; input.inputMode=mode; input.autocomplete='off';
+    input.maxLength=id==='name'?80:13; label.append(input); group.append(label); row[id]=input;
+  }
+  $('quotes').append(group); return row;
+});
+function money(x) {
+  return (x/100n).toLocaleString('zh-CN')+'.'+String(x%100n).padStart(2,'0')+' '+$('currency').value;
+}
+function reset(clearNotice=true) {
+  $('quantity').value=''; $('currency').value='CNY'; $('checkBasis').checked=false;
+  rows.forEach(row=>Object.values(row).forEach(input=>{input.value='';}));
+  $('results').replaceChildren();
+  if(clearNotice) $('status').textContent='已清空。';
+}
+function compare() {
+  $('results').replaceChildren();
+  if(!positiveInt($('quantity').value)) {$('status').textContent='采购量请输入 1 至 999,999,999 的整数。';return;}
+  if(!$('checkBasis').checked) {$('status').textContent='请先确认规格、币种和交货口径一致。';return;}
+  const named=rows.map((row,i)=>({name:row.name.value.trim()||'报价 '+(i+1),
+    active:Object.values(row).some(x=>x.value.trim()),
+    ...calculate($('quantity').value,row.price.value,row.moq.value,row.fee.value)})).filter(x=>x.active);
+  const valid=named.filter(x=>x.status==='valid').sort((a,b)=>a.total<b.total?-1:a.total>b.total?1:0);
+  const rest=named.filter(x=>x.status!=='valid');
+  $('status').textContent=named.length?'可比较 '+valid.length+' 项，未参与排序 '+rest.length+' 项。':'请至少填写一组报价。';
+  for(const row of [...valid,...rest]){
+    const item=document.createElement('li'); const name=document.createElement('strong');name.textContent=row.name+'：';item.append(name);
+    item.append(row.status==='valid'?'已知总额 '+money(row.total)+'；折合每件 '+money(row.effective):
+      row.status==='below'?'采购量未达到起订量，不参与排序。':'单价、起订量或一次性费用待补或格式无效，不参与排序。');
+    $('results').append(item);
+  }
+}
+$('compare').onclick=compare;
+$('demo').onclick=()=>{
+  reset(false);$('quantity').value='1000';$('checkBasis').checked=true;
+  [['样例 A（虚构）','2.00','500','100'],['样例 B（虚构）','2.05','1000','0'],['样例 C（虚构）','1.90','2000','55']].forEach((v,i)=>fields.forEach(([k],j)=>rows[i][k].value=v[j]));
+  compare();
+};
+$('reset').onclick=()=>reset();
+$('test').onclick=()=>{try{$('status').textContent='通过 '+selfTest()+' 项计算自检。';}catch(e){$('status').textContent=e.message;}};
+</script></main></body></html>
