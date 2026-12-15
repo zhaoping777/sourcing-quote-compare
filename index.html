@@ -18,16 +18,16 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
 </style>
 </head>
 <body><main>
-<p class="kicker">OFFLINE PROCUREMENT TOOL · V0.1</p>
+<p class="kicker">OFFLINE PROCUREMENT TOOL · V0.2</p>
 <h1>寻源报价对比</h1>
-<p class="lead">用同一采购量对比最多三家供应商。只比较已知费用，不把缺失费用当作零。</p>
+<p class="lead">用同一数量档核对最多三份书面报价。先确认规格和费用口径，再比较已知总额。</p>
 <div class="panel">
 <div class="order">
 <label>计划采购量（件）<input id="quantity" inputmode="numeric" placeholder="例如 1000"></label>
 <label>统一币种<select id="currency"><option>CNY</option><option>USD</option><option>EUR</option></select></label>
 </div>
-<label><input id="checkBasis" type="checkbox"> 我已确认各家是同规格、同币种、同交货口径报价。</label>
-<p class="fine">一次性费用可填版费、模具费等已知合计。明确无此费用才填 0。税费、运费、交期和验货由你另行核对；工具不会自动估算。</p>
+<label><input id="checkBasis" type="checkbox"> 我已确认规格、币种、税费口径和报价有效性一致；含运时已核对目的地及所含费用。</label>
+<p class="fine">每份报价只用于书面确认的数量，不外推到其他数量。最低起订量不清楚可留空。一次性费用只填未计入件价的费用，已确认无额外费用才填 0。出厂与含运报价混合时仅并列显示，不排名。</p>
 </div>
 <div class="quotes" id="quotes"></div>
 <div class="actions">
@@ -40,7 +40,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
 <h2 id="results-heading">比较结果</h2>
 <p id="status" class="status" role="status" aria-live="polite">先输入报价，或载入虚构样例。</p>
 <ol id="results" class="results"></ol>
-<p class="fine">结果是按已知费用估算，不是到岸成本或采购建议。此页面不联网、不保存输入。</p>
+<p class="fine">结果是所列费用合计，不是完整到岸成本或采购建议。更正报价时请替换旧报价；含运价不重复加运费。此页面不联网、不保存输入。</p>
 </section>
 <noscript>请启用浏览器 JavaScript 后重新打开本文件。</noscript>
 <script>
@@ -57,36 +57,50 @@ function cents(s) {
   return BigInt(a)*100n+BigInt(b.padEnd(2,'0'));
 }
 
-function calculate(q, price, minimum, fee) {
-  const qty = positiveInt(q), moq = positiveInt(minimum),
-    unit = cents(price), fixed = cents(fee);
-  if ([qty, moq, unit, fixed].includes(null) || unit === 0n) return {status:'incomplete'};
-  if (qty < moq) return {status:'below'};
-  const total = qty*unit+fixed;
-  return {status:'valid',total,effective:(total+qty/2n)/qty};
+function calculate(q, price, quoted, minimum, fee, basis) {
+  const qty=positiveInt(q), tier=positiveInt(quoted), unit=cents(price), fixed=cents(fee);
+  const minimumUnknown=String(minimum ?? '').trim()==='';
+  const moq=minimumUnknown ? null : positiveInt(minimum);
+  if ([qty,tier,unit,fixed].includes(null) || unit===0n ||
+      (!minimumUnknown && moq===null) || !['exw','delivered'].includes(basis)) return {status:'incomplete'};
+  if (moq!==null && qty<moq) return {status:'below'};
+  if (qty!==tier) return {status:'wrongTier'};
+  const total=qty*unit+fixed;
+  return {status:'valid',total,effective:(total+qty/2n)/qty,minimumUnknown};
 }
-
+function canRank(quotes) {
+  return quotes.length>1 && quotes.every(x=>x.status==='valid' && x.basis===quotes[0].basis);
+}
 function selfTest() {
   const cases=[
-    [calculate('1000','2.00','500','100'),'valid',210000n,210n],
-    [calculate('500','2.30','500','0'),'valid',115000n,230n],
-    [calculate('499','2','500','0'),'below'],
-    [calculate('500','2','500',''),'incomplete'],
-    [calculate('500','2','0','0'),'incomplete'],
-    [calculate('500','2','500','-1'),'incomplete'],
-    [calculate('500.5','2','500','0'),'incomplete'],
-    [calculate('2','0.99','1','0.01'),'valid',199n,100n],
-    [calculate('3','1.001','1','0'),'incomplete'],
-    [calculate('999999999','999999999.99','1','0'),'valid',99999999899000000001n,99999999999n]
+    [['300','2.00','300','','100','exw'],'valid',70000n,233n,true],
+    [['800','3.10','800','300','0','delivered'],'valid',248000n,310n,false],
+    [['500','2','300','','0','exw'],'wrongTier'],
+    [['200','2','200','300','0','exw'],'below'],
+    [['300','2','','','0','exw'],'incomplete'],
+    [['300','2','300','','','exw'],'incomplete'],
+    [['300','2','300','0','0','exw'],'incomplete'],
+    [['300','2','300','','-1','exw'],'incomplete'],
+    [['300.5','2','300','','0','exw'],'incomplete'],
+    [['300','2','300','','0',''],'incomplete'],
+    [['2','0.99','2','1','0.01','exw'],'valid',199n,100n,false],
+    [['3','1.001','3','1','0','exw'],'incomplete'],
+    [['999999999','999999999.99','999999999','1','0','exw'],'valid',99999999899000000001n,99999999999n,false]
   ];
-  for (const [r,status,total,effective] of cases) {
-    if(r.status!==status || r.total!==total || r.effective!==effective) throw new Error('Calculation self-test failed');
+  for (const [args,status,total,effective,minimumUnknown] of cases) {
+    const r=calculate(...args);
+    if (r.status!==status || r.total!==total || r.effective!==effective || r.minimumUnknown!==minimumUnknown)
+      throw new Error('计算自检失败：'+args.join(' / '));
   }
-  return cases.length;
+  const exw={status:'valid',basis:'exw'}, delivered={status:'valid',basis:'delivered'};
+  if (!canRank([exw,exw]) || canRank([exw,delivered]) || canRank([exw,{...exw,status:'wrongTier'}]) || canRank([exw]))
+    throw new Error('排序自检失败');
+  return cases.length+4;
 }
 
 const $=id=>document.getElementById(id);
-const fields=[['name','供应商名称','text'],['price','每件单价','decimal'],['moq','起订量（件）','numeric'],['fee','一次性费用','decimal']];
+const fields=[['name','供应商名称','text'],['tier','报价确认数量（件）','numeric'],['price','该数量档每件单价','decimal'],['moq','最低起订量（件，可留空）','numeric'],['fee','未计入单价的一次性费用','decimal']];
+const basisNames={exw:'出厂，不含运费',delivered:'含运至同一约定地点'};
 const rows=Array.from({length:3},(_,i)=>{
   const group=document.createElement('fieldset'), legend=document.createElement('legend');
   legend.textContent='报价 '+(i+1); group.append(legend);
@@ -96,6 +110,12 @@ const rows=Array.from({length:3},(_,i)=>{
     label.textContent=labelText; input.inputMode=mode; input.autocomplete='off';
     input.maxLength=id==='name'?80:13; label.append(input); group.append(label); row[id]=input;
   }
+  const basisLabel=document.createElement('label'), basis=document.createElement('select');
+  basisLabel.textContent='交货口径';
+  for (const [value,title] of [['','请选择'],...Object.entries(basisNames)]) {
+    const option=document.createElement('option');option.value=value;option.textContent=title;basis.append(option);
+  }
+  basisLabel.append(basis); group.append(basisLabel); row.basis=basis;
   $('quotes').append(group); return row;
 });
 function money(x) {
@@ -110,39 +130,47 @@ function reset(clearNotice=true) {
 function compare() {
   $('results').replaceChildren();
   if(!positiveInt($('quantity').value)) {$('status').textContent='采购量请输入 1 至 999,999,999 的整数。';return;}
-  if(!$('checkBasis').checked) {$('status').textContent='请先确认规格、币种和交货口径一致。';return;}
-  const named=rows.map((row,i)=>({name:row.name.value.trim()||'报价 '+(i+1),
+  if(!$('checkBasis').checked) {$('status').textContent='请先复核规格、币种、税费和报价有效性。';return;}
+  const named=rows.map((row,i)=>({name:row.name.value.trim()||'报价 '+(i+1),basis:row.basis.value,
     active:Object.values(row).some(x=>x.value.trim()),
-    ...calculate($('quantity').value,row.price.value,row.moq.value,row.fee.value)})).filter(x=>x.active);
-  const valid=named.filter(x=>x.status==='valid').sort((a,b)=>a.total<b.total?-1:a.total>b.total?1:0);
-  const rest=named.filter(x=>x.status!=='valid');
-  $('status').textContent=named.length?'可比较 '+valid.length+' 项，未参与排序 '+rest.length+' 项。':'请至少填写一组报价。';
-  for(const row of [...valid,...rest]){
-    const item=document.createElement('li'); const name=document.createElement('strong');name.textContent=row.name+'：';item.append(name);
-    item.append(row.status==='valid'?'已知总额 '+money(row.total)+'；折合每件 '+money(row.effective):
-      row.status==='below'?'采购量未达到起订量，不参与排序。':'单价、起订量或一次性费用待补或格式无效，不参与排序。');
+    ...calculate($('quantity').value,row.price.value,row.tier.value,row.moq.value,row.fee.value,row.basis.value)})).filter(x=>x.active);
+  const rank=canRank(named);
+  if (rank) named.sort((a,b)=>a.total<b.total?-1:a.total>b.total?1:0);
+  const mixed=new Set(named.filter(x=>x.status==='valid').map(x=>x.basis)).size>1;
+  $('status').textContent=rank?'按相同交货口径的已知费用排序。':mixed?'出厂和含运报价仅并列显示，不排名。':
+    named.length?'仅列各份报价；需至少两条同口径、完整且适用的报价才能排序。':'请至少填写一组报价。';
+  const remarks={below:'采购量未达到已知最低起订量。',wrongTier:'当前采购量不在这条报价确认的数量档；不沿用单价。',
+    incomplete:'数量档、单价、一次性费用或交货口径待补，或数字格式无效。'};
+  for(const row of named){
+    const item=document.createElement('li');const name=document.createElement('strong');name.textContent=row.name+'：';item.append(name);
+    item.append(row.status==='valid'?basisNames[row.basis]+'；所列费用合计 '+money(row.total)+'；折合每件 '+money(row.effective)+
+      (row.minimumUnknown?'；该档已确认，最低起订量未知。':'。'):remarks[row.status]);
     $('results').append(item);
   }
 }
-
 function invalidateResults() {
-  if ($('results').children.length) {
-    $('results').replaceChildren();
-    $('status').textContent='输入已修改，请重新比较。';
-  }
-}
-$('quantity').addEventListener('input',invalidateResults);
-$('checkBasis').addEventListener('change',invalidateResults);
-for (const row of rows) for (const input of Object.values(row)) input.addEventListener('input',invalidateResults);
-$('currency').addEventListener('change',()=>{
-  $('checkBasis').checked=false;
   $('results').replaceChildren();
+  $('status').textContent='输入已修改，请重新核对、勾选确认后比较。';
+}
+function invalidateBasis() {
+  $('checkBasis').checked=false;
+  invalidateResults();
+}
+$('quantity').addEventListener('input',invalidateBasis);
+$('checkBasis').addEventListener('change',invalidateResults);
+for (const row of rows) for (const input of Object.values(row)) {
+  input.addEventListener(input.tagName==='SELECT'?'change':'input',invalidateBasis);
+}
+$('currency').addEventListener('change',()=>{
+  invalidateBasis();
   $('status').textContent='币种已切换。工具不会换汇；请核对或更新每家报价币种，重新确认后再比较。';
 });
 $('compare').onclick=compare;
 $('demo').onclick=()=>{
-  reset(false);$('quantity').value='1000';$('checkBasis').checked=true;
-  [['样例 A（虚构）','2.00','500','100'],['样例 B（虚构）','2.05','1000','0'],['样例 C（虚构）','1.90','2000','55']].forEach((v,i)=>fields.forEach(([k],j)=>rows[i][k].value=v[j]));
+  reset(false);$('quantity').value='300';$('checkBasis').checked=true;
+  [['样例 A（虚构）','300','2.70','','30','delivered'],['样例 B（虚构）','300','4.40','200','40','exw']].forEach((v,i)=>{
+    fields.forEach(([k],j)=>rows[i][k].value=v[j]); rows[i].basis.value=v[5];
+  });
   compare();
 };
 $('reset').onclick=()=>reset();
